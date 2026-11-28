@@ -1,0 +1,100 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ==========================================
+// ENUMS DO DOMÍNIO FINANCEIRO
+// ==========================================
+
+enum TransactionType {
+  PAYMENT        // Venda/pagamento recebido pelo lojista
+  FEE            // Taxa cobrada pela plataforma (MDR/tarifa)
+  SETTLEMENT     // Liquidação (passagem de saldo pendente para disponível ou saque)
+  REFUND         // Estorno/devolução total ao cliente
+  PARTIAL_REFUND // Estorno parcial ao cliente
+}
+
+enum TransactionStatus {
+  PENDING          // Processada, mas o dinheiro ainda está em liquidação (ex: D+1, D+14)
+  SETTLED          // Dinheiro liquidado e disponível
+  FAILED           // Falhou ou foi cancelada
+  REFUNDED         // Estornada totalmente
+  PARTIAL_REFUNDED // Estornada parcialmente
+}
+
+enum EntryDirection {
+  DEBIT  // Saída / redução de saldo
+  CREDIT // Entrada / aumento de saldo
+}
+
+enum BalanceType {
+  PENDING   // Saldo a liberar (recebíveis futuros)
+  AVAILABLE // Saldo já liberado para saque/uso
+}
+
+// ==========================================
+// ENTIDADES PRINCIPAIS (DOUBLE-ENTRY LEDGER)
+// ==========================================
+
+model Account {
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String
+  document      String   @unique
+  webhookUrl    String?  @map("webhook_url")
+  webhookSecret String?  @map("webhook_secret")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  balance       Balance?
+  ledgerEntries LedgerEntry[]
+
+  @@map("accounts")
+}
+
+model Balance {
+  accountId       String   @id @map("account_id") @db.Uuid
+  availableAmount BigInt   @default(0) @map("available_amount")
+  pendingAmount   BigInt   @default(0) @map("pending_amount")
+  version         Int      @default(1)
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@map("balances")
+}
+
+model LedgerTransaction {
+  id          String            @id @default(uuid()) @db.Uuid
+  externalId  String            @unique @map("external_id")
+  type        TransactionType
+  status      TransactionStatus @default(PENDING)
+  totalAmount BigInt            @map("total_amount")
+  metadata    Json?
+  createdAt   DateTime          @default(now()) @map("created_at")
+  settledAt   DateTime?         @map("settled_at")
+
+  entries LedgerEntry[]
+
+  @@map("ledger_transactions")
+}
+
+model LedgerEntry {
+  id            String         @id @default(uuid()) @db.Uuid
+  transactionId String         @map("transaction_id") @db.Uuid
+  accountId     String         @map("account_id") @db.Uuid
+  direction     EntryDirection
+  amount        BigInt
+  balanceType   BalanceType    @map("balance_type")
+  createdAt     DateTime       @default(now()) @map("created_at")
+
+  transaction LedgerTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  account     Account           @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([accountId, createdAt])
+  @@map("ledger_entries")
+}
